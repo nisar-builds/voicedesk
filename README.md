@@ -146,6 +146,24 @@ themselves, but a retried request or a double-tapped button can.
 Per-process, like the staff feed — honest for one clinic on one worker, and
 Redis pub/sub is the upgrade, behind the same interface.
 
+### The first real call
+
+Phases 1 to 4 were built and verified without an API key: the fakes cover the
+whole conversation, including refusals, schema failures and a provider that is
+down. Nothing in the test suite talks to the API, and no client is even
+constructed until a real call.
+
+When you do want real numbers:
+
+```bash
+uv run python scripts/first_real_call.py
+```
+
+It drives the same endpoints the React page will, against the real model, and
+prints a per-stage latency and cost table — which is what the measured table
+below is filled in from. It asks before spending anything, stops at a budget
+you can set, and stops immediately on an error no further turn can get past.
+
 ---
 
 ## Tests
