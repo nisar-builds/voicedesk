@@ -7,6 +7,7 @@
  * and a 400 from `/voice/turn` is a configuration message meant to be read.
  */
 
+import type { StaffOverview } from './staffTypes'
 import type { Conversation, TurnReply } from './types'
 
 export class ApiError extends Error {
@@ -93,4 +94,10 @@ export function sendTurn(options: {
 
 export function endConversation(conversationId: number): Promise<void> {
   return send<void>(`/api/conversations/${conversationId}/end`, { method: 'POST' })
+}
+
+/** Everything the staff page needs on first load. */
+export async function getStaffOverview(business?: string): Promise<StaffOverview> {
+  const query = business ? `?business=${encodeURIComponent(business)}` : ''
+  return send<StaffOverview>(`/api/staff/overview${query}`)
 }

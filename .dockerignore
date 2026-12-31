@@ -1,0 +1,13 @@
+# Anything that would bloat the context or leak into the image.
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.env
+web/node_modules
+web/dist
+*.tsbuildinfo
+docs/
+*.md

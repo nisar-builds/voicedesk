@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -30,6 +31,7 @@ from app.db.repository import (
 from app.db.session import dispose_engine, get_session
 from app.domain.slots import free_slots
 from app.domain.timeutil import format_local, to_utc
+from app.web import mount_frontend
 
 log = logging.getLogger("voicedesk")
 
@@ -230,3 +232,14 @@ async def read_slots(
         )
         for s in slots
     ]
+
+
+# ---------------------------------------------------------------------------
+# The built frontend
+#
+# Registered last, deliberately: it ends in a catch-all route, and FastAPI
+# matches in declaration order. Mounted before the API routers, every request
+# would land here.
+# ---------------------------------------------------------------------------
+
+mount_frontend(app, Path(__file__).resolve().parent.parent / "web" / "dist")

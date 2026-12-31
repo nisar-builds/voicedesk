@@ -19,5 +19,56 @@ services:
       timeout: 3s
       retries: 20
 
+  # Migrations and seed data, as a one-shot that must succeed before the app
+  # starts. Separate from the app so two app replicas could never race to
+  # migrate the same database.
+  migrate:
+    build:
+      context: .
+    image: voicedesk:latest
+    container_name: voicedesk-migrate
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      VOICEDESK_DATABASE_URL: postgresql+asyncpg://voicedesk:voicedesk@db:5432/voicedesk
+    command: >
+      sh -c "alembic upgrade head && python -m app.seed"
+    restart: "no"
+
+  app:
+    build:
+      context: .
+    image: voicedesk:latest
+    container_name: voicedesk-app
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      VOICEDESK_DATABASE_URL: postgresql+asyncpg://voicedesk:voicedesk@db:5432/voicedesk
+      # The default pipeline: the browser does speech, Claude does the thinking.
+      VOICEDESK_STT_PROVIDER: browser
+      VOICEDESK_LLM_PROVIDER: claude
+      VOICEDESK_TTS_PROVIDER: browser
+      VOICEDESK_CLAUDE_MODEL: ${VOICEDESK_CLAUDE_MODEL:-claude-haiku-5-5}
+      # Read from your shell or .env — never baked into the image.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env or your shell}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request
+          sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2).status == 200 else 1)
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
 volumes:
   voicedesk-pgdata:

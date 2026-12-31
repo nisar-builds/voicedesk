@@ -13,7 +13,7 @@ enforced in code, and measured latency and cost per call.
 
 ## Status
 
-Built in phases. **Phases 1 to 5 of 6 are complete.** The backend and the caller page are done; the staff page is next.
+Built in phases. **All six phases are complete.**
 
 | Phase | What | State |
 |---|---|---|
@@ -22,7 +22,7 @@ Built in phases. **Phases 1 to 5 of 6 are complete.** The backend and the caller
 | 3 | Provider layer (STT/LLM/TTS) with fakes, conversation loop | **done** |
 | 4 | FastAPI endpoints, staff WebSocket, latency + cost logging | **done** |
 | 5 | React caller page (push-to-talk, Web Speech, playback) | **done** |
-| 6 | React staff page, Docker, screenshots, DEMO.md | |
+| 6 | React staff page, Docker, screenshots, DEMO.md | **done** |
 
 Phases 1–3 need no API key and cost nothing to run.
 
@@ -30,7 +30,9 @@ Phases 1–3 need no API key and cost nothing to run.
 
 ## Quick start
 
-Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), and Docker.
+### Everything in Docker
+
+Needs Docker and an `ANTHROPIC_API_KEY`.
 
 ```bash
 git clone https://github.com/nisar-builds/voicedesk.git
@@ -38,37 +40,58 @@ cd voicedesk
 ```
 
 ```bash
+cp .env.example .env    # then put your key in it
+```
+
+```bash
+docker compose up --build
+```
+
+That builds the React app, installs the Python dependencies, waits for
+PostgreSQL, runs the migrations, seeds the clinic, and serves both pages and
+the API on one origin:
+
+- caller page — <http://localhost:8000/>
+- front desk — <http://localhost:8000/staff>
+- API docs — <http://localhost:8000/docs>
+
+One origin is not just tidiness: the microphone permission is granted per
+origin, so a split setup asks for it again on a page the caller has already
+trusted, and puts a CORS preflight in front of every turn.
+
+Migrations run as their own one-shot service that must succeed before the app
+starts, so two app replicas can never race to migrate the same database.
+
+### Developing
+
+Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), Node 20+, and Docker for
+the database.
+
+```bash
 cp .env.example .env
 ```
 
 ```bash
-uv sync
+uv sync && docker compose up -d db
 ```
 
 ```bash
-docker compose up -d db
-```
-
-```bash
-uv run alembic upgrade head
-```
-
-```bash
-uv run python -m app.seed
+uv run alembic upgrade head && uv run python -m app.seed
 ```
 
 ```bash
 uv run uvicorn app.main:app --reload
 ```
 
-Then open <http://localhost:8000/docs>, or:
-
 ```bash
-curl "localhost:8000/api/slots?service=Consultation&day=$(date -d tomorrow +%F)"
+cd web && npm install && npm run dev
 ```
 
-The default path needs only `ANTHROPIC_API_KEY` and `DATABASE_URL`, and
-nothing at all until Phase 4 — Phases 1–3 make no model calls.
+Vite serves the pages on <http://localhost:5173> and proxies `/api`, `/text`,
+`/voice` and `/ws` to port 8000, so it is still one origin in the browser.
+
+Phases 1–3 make no model calls, so everything up to the conversation loop runs
+and is tested with no key and no cost.
 
 ### Running without Docker
 
@@ -166,6 +189,20 @@ you can set, and stops immediately on an error no further turn can get past.
 
 ---
 
+## What it looks like
+
+The caller holds one button and speaks. The front desk watches.
+
+| Caller | Front desk |
+|---|---|
+| <img src="docs/caller.png" alt="The caller page" width="320"> | <img src="docs/staff.png" alt="The staff page" width="520"> |
+
+Both screenshots are the real pages against the seeded clinic — the staff
+page's conversation is seed data so the screenshot shows a finished booking
+rather than an empty afternoon.
+
+---
+
 ## The caller page
 
 React 19 + Vite + TypeScript + Tailwind in `web/`, TanStack Query for the
@@ -221,6 +258,130 @@ leaves the typing box enabled, rather than showing a dead button.
 
 ---
 
+## The staff page
+
+`/staff`. Read-only, deliberately: staff book and cancel in the clinic's own
+system, and two systems that can both write to one diary disagree eventually.
+This is a window onto a call in progress.
+
+- Today's and tomorrow's diary, with whatever is happening right now marked.
+- Live transcripts of the calls, each saying plainly when the assistant is
+  waiting on a confirmation and nothing has been booked.
+- Callback requests — who the assistant could not help, and why.
+- What the day has cost, how many turns, and the average turn time.
+
+### How "live" works
+
+One WebSocket at `/ws/staff`, and a rule worth stating because getting it
+backwards is the usual way live dashboards go wrong:
+
+> **The socket says *that* something changed. The page then re-fetches.**
+
+Events are notifications, not data. A page that applies an event as a patch to
+its own copy drifts out of sync the first time one is dropped, and stays wrong
+until somebody reloads — silently, which is the worst part. Re-fetching costs a
+few hundred milliseconds of staleness and cannot drift.
+
+Two consequences:
+
+- A reconnecting page fetches the overview again instead of replaying a log,
+  so the server never has to keep one.
+- The socket is send-only. Anything the page posts is ignored. It is
+  unauthenticated in a portfolio demo, and a channel that can only push is one
+  that cannot be used to do anything.
+
+It reconnects with exponential backoff, and the keep-alive ping every 20
+seconds is treated as proof of life rather than news — it updates the badge and
+triggers no re-fetch. The badge matters: a dashboard that has quietly lost its
+socket looks exactly like a quiet afternoon.
+
+---
+
+## What it costs and how fast it is
+
+### Measured here
+
+Against PostgreSQL 16 with the seeded clinic (170 practitioner-days, 127
+bookings), median of 10 runs after warm-up, on one container core. These are
+the parts that do not involve the model:
+
+| Stage | Median | p90 |
+|---|---|---|
+| `check_slots` — whole turn through the loop | 12.7 ms | 29.3 ms |
+| `book_appointment` — preview (runs for real, rolled back) | 17.9 ms | 27.1 ms |
+| `confirm` — commit the previewed booking | 7.9 ms | 14.4 ms |
+| Propose *and* confirm, end to end | 25.8 ms | 35.1 ms |
+| `GET /api/staff/overview` over HTTP | 26.1 ms | 28.7 ms |
+| `GET /api/slots` over HTTP | 1.7 ms | 6.0 ms |
+| `GET /health` over HTTP | 0.9 ms | 1.1 ms |
+
+The read-back preview costs about 18 ms, and that is the price of the whole
+confirm-before-act design: the proposal is the real booking function run
+against the live diary inside a savepoint that is then rolled back. Doubling
+the database work for a booking is a good trade for never reading back a time
+the database has not already agreed to.
+
+Speech in and speech out are **0 ms of server time** by construction — they
+happen in the browser and never reach this process.
+
+### Not measured here
+
+The model call is the rest of the turn, and it needs a real key, so the figures
+below are not in this table. Run it yourself:
+
+```bash
+uv run python scripts/first_real_call.py --budget 0.05
+```
+
+It prints a per-stage latency and cost table for a real conversation and stops
+at the first authentication error rather than burning the budget. On
+`claude-haiku-5-5` at $0.10 / $0.50 per MTok (≤100K prompts), a six-turn
+booking of the shape in the screenshot is on the order of a tenth of a cent;
+the script prints the actual number for your run, which is the one to quote.
+
+> `claude-haiku-5-5` has two rate cards — $0.10 / $0.50 up to 100K tokens and
+> $0.50 / $2.50 above it. Both are in `Prices.cost_usd`, so the cost shown per
+> turn is the one actually charged, not the headline rate.
+
+---
+
+## Adapting this to a real clinic
+
+What would have to change, honestly:
+
+**The telephone.** This answers in a browser. A real clinic needs a phone
+number, which means Twilio or similar, media streams rather than the Web
+Speech API, and server-side speech — the `openai` provider is already wired
+behind the same interface for exactly this, so the conversation loop does not
+change.
+
+**Barge-in.** Callers interrupt. Hold-to-talk sidesteps it; a phone line
+cannot, and that needs streaming recognition with endpointing rather than a
+turn at a time.
+
+**The diary is the clinic's, not ours.** The booking tools write to this
+schema. Against a real practice management system they become an adapter over
+its API, and the exclusion constraint that guarantees no double booking is
+gone — that system's own locking has to be trusted instead, which is the
+single biggest thing to check before going live.
+
+**Identity.** Callers are identified here by a name and a phone number they
+say out loud. Anything touching medical records needs more than that.
+
+**The staff page is unauthenticated.** Fine for a demo on localhost, not for
+anything else. It needs a session and a tenant check before it leaves a
+laptop.
+
+**Retention.** Transcripts of medical calls are sensitive. This keeps them
+indefinitely in `turns`. A real deployment needs a retention window and a
+deletion path.
+
+What would *not* change: the enforcement layer, the tool functions, the
+confirm-before-act gateway, the audit log, and the slot engine. That is the
+point of putting the rules in Python rather than in the prompt.
+
+---
+
 ## Tests
 
 ```bash
@@ -243,16 +404,66 @@ uv run pytest -m postgres
 They build and drop a throwaway `voicedesk_test` database, so your
 development data is untouched.
 
+### Frontend
+
+```bash
+cd web && npm test
+```
+
+```bash
+npm run typecheck && npm run lint
+```
+
+Vitest and React Testing Library, in jsdom. jsdom has no speech API, which is
+convenient: it is exactly the unsupported-browser case, so the page tests
+drive a turn through the typing fallback and prove that path works too.
+
+The WebSocket tests use a fake socket the test drives from both ends, so the
+reconnect backoff and the "a ping is not news" rule are asserted without a
+server and without waiting in real time.
+
 ---
 
 ## How it works
 
+![The pipeline](docs/pipeline.png)
+
+<details>
+<summary>The same thing as Mermaid source</summary>
+
+```mermaid
+flowchart LR
+    subgraph browser["In the browser"]
+        direction TB
+        mic["Hold to speak"]
+        stt["SpeechRecognition"]
+        tts["SpeechSynthesis"]
+        mic --> stt
+    end
+
+    subgraph server["FastAPI"]
+        direction TB
+        api["/text/turn"]
+        loop["Conversation loop"]
+        gate["Gateway<br/>read or write"]
+        tools["Booking tools"]
+        api --> loop
+        loop --> gate
+        gate --> tools
+    end
+
+    claude["Claude<br/>claude-haiku-5-5"]
+    db[("PostgreSQL<br/>no double booking")]
+    staff["Staff page"]
+
+    stt -->|"text, never audio"| api
+    loop <-->|"tool calls"| claude
+    tools <--> db
+    loop -->|"reply text"| tts
+    loop -->|"WebSocket"| staff
 ```
-browser mic -> browser speech-to-text -> text -> FastAPI
-    -> Claude with tool calling -> booking tools -> PostgreSQL
-    -> reply text -> browser text-to-speech -> spoken answer
-                 \-> WebSocket -> staff page
-```
+
+</details>
 
 Each stage is a provider behind an interface, chosen by environment variable:
 
@@ -389,11 +600,25 @@ app/
   tools/             the seven booking tools — where every rule is enforced
   providers/         STT, LLM and TTS behind three interfaces, plus the fakes
   conversation/      system prompt, tool schemas, the gateway, the turn loop
+  api/               endpoints, dependencies, the staff WebSocket
+  realtime.py        in-process pub/sub behind that socket
+  web.py             serves the built React app in the Docker image
   seed.py            clinic + salon fixtures
   main.py            FastAPI app
 alembic/             migrations
+scripts/             first_real_call.py — the only thing that spends money
 tests/               pytest; `-m postgres` for the constraint and loop tests
-web/                 React caller + staff pages (Phase 5-6)
+docs/                diagram + screenshots used by this README
+web/
+  src/
+    api/             fetch wrapper and the response types
+    hooks/           speech recognition, mic level, synthesis, staff feed
+    components/      caller page parts; components/staff/ for the front desk
+    CallerPage.tsx   hold to speak, transcript, playback
+    StaffPage.tsx    diary, live transcripts, callbacks, cost
+Dockerfile           three stages: build the app, install deps, run
+docker-compose.yml   db + one-shot migrate + app
+DEMO.md              the 75-second recording script
 ```
 
 ---

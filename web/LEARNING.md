@@ -1,177 +1,189 @@
-# Your component: `PushToTalkButton`
+# The React in this project, explained
 
-Everything else on the caller page is written. This one is yours, and I have
-not implemented it. When you say you are done I will review it — what is right,
-what to fix and why — and then you fix it.
-
-```bash
-cd web
-npm install
-npm test -- PushToTalkButton    # 11 failing tests, waiting for you
-```
-
-- **File to edit:** `src/components/PushToTalkButton.tsx`
-- **Test (do not edit):** `src/components/PushToTalkButton.test.tsx`
+You know FastAPI; this is the other half. Rather than a tour of React, this
+walks through the pieces actually in `web/src` and the idea each one is there
+to teach — in the order they are worth reading.
 
 ---
 
-## What it must do
+## 1. `components/PushToTalkButton.tsx` — state and props
 
-A big circular button the caller **holds down** to speak, like a walkie-talkie.
-Press and it starts listening; let go and it stops and sends what was heard.
-
-It has to work three ways, because people use all three:
-
-| Input | Press | Release |
-|---|---|---|
-| Mouse | `pointerdown` | `pointerup`, **and** `pointerleave` |
-| Touch | `pointerdown` | `pointerup` |
-| Keyboard | `keydown` on Space or Enter | `keyup` |
-
-`pointerleave` is the one that is easy to miss. If the caller presses and then
-slides their finger off the button, no `pointerup` ever fires on it — so
-without that handler the page keeps recording for ever.
-
----
-
-## The props
-
-Already written in the file. Don't change them; the test depends on them.
+The smallest component with real behaviour. Start here.
 
 ```ts
 interface PushToTalkButtonProps {
-  onStart: () => void    // call when the hold begins
-  onStop: () => void     // call when it ends
-  listening: boolean     // the browser is actually listening right now
-  busy?: boolean         // a turn is in flight; refuse to start another
-  disabled?: boolean     // no recognition, or the mic is blocked
+  onStart: () => void
+  onStop: () => void
+  listening: boolean
+  busy?: boolean
+  disabled?: boolean
 }
 ```
 
-Two things worth noticing about this shape.
+**Props** are the arguments a component is called with. They come from the
+parent and the component never writes to them.
 
-**The button does not own `listening`.** It is told. The browser decides when
-recognition actually starts, and that is a moment or two after the press — so
-if the button coloured itself "listening" on press it would be lying for those
-few hundred milliseconds. This is **lifting state up**: the parent owns what is
-shared, the child is told.
-
-**`busy` and `disabled` are different.** `disabled` means it can never work
-right now (no microphone). `busy` means not *yet* (we are waiting on a reply).
-Both refuse a press; they read differently to the caller.
-
----
-
-## The state
-
-Exactly one piece:
+**State** is a value the component owns that survives re-renders. `useState`
+returns a pair — the value and a setter — and calling the setter tells React to
+render again so the screen matches:
 
 ```ts
 const [held, setHeld] = useState(false)
 ```
 
-That is all. You do **not** need `useEffect` or `useRef` here.
+That is the only state in the button. Three things follow from it.
 
-### The two React ideas this teaches
+**The button does not own `listening`.** It is told. The browser decides when
+recognition really starts, a moment after the press, so a button that coloured
+itself "listening" on press would be lying for those few hundred milliseconds.
+`held` is the button's own fact; `listening` is the browser's. Keeping them
+separate is what React calls *lifting state up*: whatever is shared lives in
+the parent.
 
-**`useState`** gives a component a value that survives re-renders, and a
-setter. Calling the setter tells React the value changed, and React re-renders
-the component so the screen matches. It returns a pair: `[value, setValue]`.
+**The label is derived, never stored.** It is worked out from `held`,
+`listening`, `busy` and `disabled` on every render. A second piece of state
+holding the label would eventually disagree with the first — that is how a
+button comes to say "Listening" under a microphone that has stopped.
 
-**Derived values, not duplicated state.** The label and the colours are worked
-out *from* `held`, `listening`, `busy` and `disabled` on every render — you do
-not store the label in state as well. Two copies of the same fact is how they
-come to disagree: a `label` state would eventually say "Listening" under a
-button that has already stopped.
+**One guard does the hard work.** A key held down repeats `keydown` over and
+over, so `press()` returns early if `held` is already true. Without it one hold
+fires `onStart` twenty times.
 
----
-
-## Hints for the tricky tests
-
-**"does not fire again while already held"** — holding a key down makes the
-browser repeat `keydown` over and over. Guard on `held` so only the first one
-counts. This is why `held` is state rather than something you work out from the
-props: it is the button's own fact, not the parent's.
-
-**"releases when the pointer slides off"** — release in `pointerleave` too, but
-only if it was held. Otherwise merely moving the mouse across the button calls
-`onStop`.
-
-**"will not start a new turn while one is still in flight"** — check `busy`
-*before* calling `setHeld(true)`. If you set it first, the button is stuck
-looking held with nothing listening.
-
-**Keyboard** — `event.key` is `' '` for Space and `'Enter'` for Enter. Call
-`event.preventDefault()` on Space, or the page scrolls underneath you.
+Also worth noticing: `pointerleave` releases as well as `pointerup`. If the
+caller presses and slides their finger off the button, no `pointerup` ever
+arrives — and the page would record for ever. That one line is the difference
+between a button that works and one that works *in testing*.
 
 ---
 
-## The label
+## 2. `hooks/useSpeechRecognition.ts` — custom hooks, `useRef`, `useEffect`
 
-The test checks text case-insensitively, so you have some freedom, but it must
-contain:
+A **custom hook** is a function starting with `use` that calls other hooks. It
+is how you reuse stateful logic without a wrapper component. This one wraps the
+browser's speech API and hands back `{ supported, listening, start, stop,
+error }`.
 
-| State | Must contain |
-|---|---|
-| idle | `hold to speak` |
-| `listening` is true | `listening` |
+**`useEffect`** runs after render and is for synchronising with things outside
+React — a socket, a timer, an event listener. It returns a cleanup function
+that React calls before the next run and on unmount. Here it builds the
+recogniser once and tears it down on unmount.
 
-Pick your own wording for `busy` and `disabled` — nothing tests those strings.
+**`useRef`** holds a mutable value that does *not* trigger a re-render. Two
+uses here, and they are different:
 
-And `aria-pressed` must be `"false"` when not held and `"true"` when held. That
-is how a screen reader announces a toggle; without it the button is silent
-about the only thing it does.
-
----
-
-## Styling
-
-Tailwind v4 is set up — write utility classes directly in `className`. Nothing
-is tested about appearance, so this is yours. Something like:
-
-```
-h-32 w-32 rounded-full text-sm font-semibold transition
+```ts
+const onResultRef = useRef(onResult)
+useEffect(() => { onResultRef.current = onResult }, [onResult])
 ```
 
-and then colours that change with state. A suggestion, not a requirement:
-slate when idle, emerald while listening, a ring while held so the press is
-visible even before recognition has started.
+The recogniser's event handlers are built once. If they captured `onResult`
+directly they would capture the *first* one for ever and post the first turn's
+text repeatedly — a **stale closure**, the single most common React bug. The
+ref is a box the handlers read through, so they always see the newest callback
+without the recogniser being rebuilt on every render.
 
-Build the `className` from the state — a template string or an array you
-`.join(' ')` is fine. Keep it one expression; a tangle of nested ternaries in
-JSX is where this kind of component usually goes wrong.
+Note the assignment happens *in an effect*, not during render. Mutating a ref
+while rendering is unsafe under concurrent rendering, and the linter will say
+so.
 
 ---
 
-## When you are done
+## 3. `hooks/useMicLevel.ts` — cleaning up after yourself
 
-Run the test. When all eleven pass, run the whole thing:
+Web Audio, an `AnalyserNode`, and a `requestAnimationFrame` loop. The reason it
+exists: the Web Speech API tells you nothing about volume, and a caller holding
+a button with no sign that anything is being heard cannot tell "listening" from
+"broken".
+
+The lesson is the cleanup. It cancels the animation frame, closes the
+`AudioContext` and stops every microphone track. Forget any one of those and
+the recording indicator stays lit in the user's tab after they navigate away —
+which looks, reasonably, like spyware.
+
+---
+
+## 4. `CallerPage.tsx` — TanStack Query
+
+Server state is not component state. It can be stale, it can fail, it can be
+loading, and two components asking for the same thing should not fetch twice.
+TanStack Query owns all of that.
+
+```ts
+const call = useQuery({ queryKey: ['conversation'], queryFn: startConversation })
+const turn = useMutation({ mutationFn: sendTurn })
+```
+
+**`useQuery`** is for reading: it caches by `queryKey`, and gives you
+`data`, `isPending` and `isError` rather than three `useState`s you maintain by
+hand. **`useMutation`** is for writing — it does not cache, and you fire it
+with `.mutate()`.
+
+The rule of thumb: `useState` for what the user is doing right now (the text
+in the box, whether the cost panel is open), TanStack Query for anything that
+came from the server.
+
+---
+
+## 5. `hooks/useStaffFeed.ts` — a subscription, and one architectural rule
+
+The WebSocket hook. Same stale-closure trick as the speech hook, plus a
+reconnect with exponential backoff, plus the rule that matters most:
+
+> **The socket says *that* something changed. The page then re-fetches.**
+
+It never applies an event as a patch to its own copy of the data. A page that
+patches drifts out of sync the first time an event is dropped — and stays
+wrong, silently, until somebody reloads. Re-fetching costs a few hundred
+milliseconds of staleness and cannot drift.
+
+That is why `onEvent` calls `queryClient.invalidateQueries(...)` and nothing
+else. Query refetches; the page re-renders; the dashboard is right again.
+
+---
+
+## 6. `StaffPage.tsx` — derived values and one JavaScript trap
+
+```ts
+const activeCalls = useMemo(
+  () => (data?.conversations ?? []).filter((c) => c.status === 'active').length,
+  [data],
+)
+```
+
+**`useMemo`** caches a computed value until its dependencies change. Reach for
+it when the computation is genuinely expensive or the result is a new object
+each render — not reflexively, since it is not free.
+
+And the trap, which bit this page for real:
+
+```ts
+// Wrong: 0 is falsy, so a real measurement of 0 ms renders as "—"
+value={data?.average_total_ms ? `${data.average_total_ms} ms` : '—'}
+
+// Right: only null and undefined mean "no data"
+value={data?.average_total_ms == null ? '—' : `${data.average_total_ms} ms`}
+```
+
+Same mistake as the backend's `stt_ms` bug: treating `0` as absent. In any
+measurement, zero is a value.
+
+---
+
+## Running it
+
+```bash
+cd web && npm install && npm run dev
+```
 
 ```bash
 npm test
 ```
 
 ```bash
-npm run typecheck
+npm run typecheck && npm run lint
 ```
 
-Then say so, and I will review it.
-
----
-
-## Seeing it for real
-
-```bash
-uv run uvicorn app.main:app --reload
-```
-
-```bash
-cd web && npm run dev
-```
-
-Open the URL Vite prints, in **Chrome, Edge or Safari** — Firefox needs 160+.
-The dev server proxies the API to port 8000, so it is all one origin and the
-microphone permission is asked for once.
-
-Until your button works you can still drive the page by typing in the box at
-the bottom, which goes through exactly the same code path as speaking.
+The tests are worth reading alongside the components. `PushToTalkButton.test.tsx`
+in particular documents the behaviour in eleven small assertions — including
+the keyboard one, where `[Space]` sends the physical key the browser sends and
+`{Space}` would send the literal string `"Space"`, which nothing does.

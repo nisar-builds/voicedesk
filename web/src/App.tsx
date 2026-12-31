@@ -1,23 +1,29 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { CallerPage } from './CallerPage'
+import { StaffPage } from './StaffPage'
 
-// One client for the app. Retries are off by default here because a failed
-// turn is better reported to the caller than silently retried — they are
-// standing there waiting, and the backend already retries the model itself.
-const queryClient = new QueryClient({
+const client = new QueryClient({
   defaultOptions: {
     queries: { retry: 1, refetchOnWindowFocus: false },
     mutations: { retry: 0 },
   },
 })
 
-export function App() {
+export default function App() {
+  const staff = window.location.pathname.startsWith('/staff')
   return (
-    <QueryClientProvider client={queryClient}>
-      <CallerPage />
+    <QueryClientProvider client={client}>
+      {staff ? <StaffPage /> : <CallerPage />}
+      <nav className="fixed bottom-2 right-2 text-xs text-slate-700">
+        <a className="hover:text-slate-400" href="/">
+          caller
+        </a>
+        <span className="px-1">·</span>
+        <a className="hover:text-slate-400" href="/staff">
+          front desk
+        </a>
+      </nav>
     </QueryClientProvider>
   )
 }
-
-export default App
