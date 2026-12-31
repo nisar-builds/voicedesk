@@ -13,12 +13,12 @@ enforced in code, and measured latency and cost per call.
 
 ## Status
 
-Built in phases. **Phase 1 of 6 is complete.**
+Built in phases. **Phases 1 and 2 of 6 are complete.**
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Schema, migrations, clinic + salon seed data, slot engine | **done** |
-| 2 | Tool functions, booking rules, relative date parsing | next |
+| 2 | Tool functions, booking rules, relative date parsing | **done** |
 | 3 | Provider layer (STT/LLM/TTS) with fakes, conversation loop | |
 | 4 | FastAPI endpoints, staff WebSocket, latency + cost logging | |
 | 5 | React caller page (push-to-talk, Web Speech, playback) | |
@@ -129,11 +129,18 @@ a write, returns a **read-back preview** for writes instead of performing them,
 and executes only once the caller has said yes. The rules — no booking in the
 past, none outside opening hours, no double booking — live in Python, so a
 model that skips the confirmation question still cannot book. Every attempt is
-written to an audit log. (Gateway lands in Phase 3; the rules it enforces are
-being built in Phases 1–2.)
+written to an audit log. (The rules are in place as of Phase 2; the gateway
+that wraps them with confirm-before-act lands in Phase 3.)
+
+Each refusal carries a machine-readable code — `slot_taken`, `in_the_past`,
+`outside_opening_hours`, `service_unknown`, `ambiguous_booking` — and a message
+short enough to speak. The message explains *why*: "We're closed 12:45 to 14:15
+on Fridays for Jummah prayer", not "no slots".
 
 Double booking is blocked twice over: a PostgreSQL exclusion constraint that
-holds under any interleaving, and a transactional re-check in the booking tool.
+holds under any interleaving, and a row lock plus re-check inside the writing
+transaction. `tests/test_booking_rules.py` races two real connections for one
+slot and asserts exactly one booking comes out.
 
 ---
 

@@ -101,8 +101,14 @@ async def busy_between(
     start: dt.datetime,
     end: dt.datetime,
     practitioner_ids: list[int] | None = None,
+    exclude_booking_id: int | None = None,
 ) -> list[Busy]:
-    """Live ('booked') appointments overlapping the half-open window."""
+    """Live ('booked') appointments overlapping the half-open window.
+
+    `exclude_booking_id` leaves one appointment out. Rescheduling needs that:
+    moving a 20-minute appointment by 10 minutes would otherwise be refused as
+    a clash with the very appointment being moved.
+    """
     query = (
         select(Booking)
         .where(Booking.business_id == business.id)
@@ -112,5 +118,7 @@ async def busy_between(
     )
     if practitioner_ids is not None:
         query = query.where(Booking.practitioner_id.in_(practitioner_ids))
+    if exclude_booking_id is not None:
+        query = query.where(Booking.id != exclude_booking_id)
     rows = (await session.scalars(query)).all()
     return [Busy(practitioner_id=b.practitioner_id, start=b.starts_at, end=b.ends_at) for b in rows]

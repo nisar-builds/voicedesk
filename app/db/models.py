@@ -13,6 +13,7 @@ import datetime as dt
 
 from sqlalchemy import (
     DDL,
+    JSON,
     Boolean,
     CheckConstraint,
     Column,
@@ -115,6 +116,10 @@ class Service(Base):
     duration_minutes: Mapped[int] = mapped_column(Integer)
     price: Mapped[float] = mapped_column(Numeric(10, 2))
     description: Mapped[str] = mapped_column(Text, default="")
+    # Other things a caller calls this: "check up", "jab", "colour". Data, not
+    # code, because every business names its own services differently.
+    # `app.tools.resolve.resolve_service` matches against these.
+    aliases: Mapped[list[str]] = mapped_column(JSON, default=list)
 
     business: Mapped[Business] = relationship(back_populates="services")
     practitioners: Mapped[list[Practitioner]] = relationship(

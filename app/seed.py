@@ -62,6 +62,8 @@ class ServiceSpec:
     description: str
     # Indexes into the business's practitioner list; empty means everyone.
     practitioners: tuple[int, ...] = ()
+    # What callers actually say. Matched by `app.tools.resolve.resolve_service`.
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,12 +104,35 @@ CLINIC = BusinessSpec(
         PractitionerSpec("Nadia Khan", "Dr."),
     ),
     services=(
-        ServiceSpec("Consultation", 20, 2500, "A new complaint, seen by a GP."),
-        ServiceSpec("Follow-up", 15, 1500, "A review after an earlier visit."),
         ServiceSpec(
-            "Vaccination", 10, 1200, "Routine childhood or travel vaccines.", practitioners=(2,)
+            "Consultation",
+            20,
+            2500,
+            "A new complaint, seen by a GP.",
+            aliases=("consult", "consultancy", "doctor visit", "opd", "new problem"),
         ),
-        ServiceSpec("Health check", 40, 6000, "A full check with basic bloodwork."),
+        ServiceSpec(
+            "Follow-up",
+            15,
+            1500,
+            "A review after an earlier visit.",
+            aliases=("follow up", "followup", "review", "revisit", "report dikhana"),
+        ),
+        ServiceSpec(
+            "Vaccination",
+            10,
+            1200,
+            "Routine childhood or travel vaccines.",
+            practitioners=(2,),
+            aliases=("vaccine", "jab", "shot", "immunisation", "immunization", "teeka"),
+        ),
+        ServiceSpec(
+            "Health check",
+            40,
+            6000,
+            "A full check with basic bloodwork.",
+            aliases=("checkup", "check up", "full check", "annual check", "medical"),
+        ),
     ),
     hours={
         MON: (_t(9), (19, 0)),
@@ -134,11 +159,33 @@ SALON = BusinessSpec(
         PractitionerSpec("Farah Jamil", "Colour Specialist"),
     ),
     services=(
-        ServiceSpec("Haircut", 30, 3500, "Cut and finish."),
-        ServiceSpec("Blow dry", 25, 2500, "Wash and blow dry."),
-        ServiceSpec("Hair colour", 90, 12000, "Full colour or roots.", practitioners=(0, 2)),
-        ServiceSpec("Manicure", 40, 3000, "File, shape and polish."),
-        ServiceSpec("Bridal trial", 120, 25000, "Hair and makeup trial.", practitioners=(0,)),
+        ServiceSpec("Haircut", 30, 3500, "Cut and finish.", aliases=("hair cut", "cut", "trim")),
+        ServiceSpec(
+            "Blow dry",
+            25,
+            2500,
+            "Wash and blow dry.",
+            aliases=("blowdry", "blow-dry", "wash and blow dry", "styling"),
+        ),
+        ServiceSpec(
+            "Hair colour",
+            90,
+            12000,
+            "Full colour or roots.",
+            practitioners=(0, 2),
+            aliases=("hair color", "colour", "color", "dye", "highlights", "roots"),
+        ),
+        ServiceSpec(
+            "Manicure", 40, 3000, "File, shape and polish.", aliases=("nails", "nail", "mani")
+        ),
+        ServiceSpec(
+            "Bridal trial",
+            120,
+            25000,
+            "Hair and makeup trial.",
+            practitioners=(0,),
+            aliases=("bridal", "bride", "wedding trial", "dulhan"),
+        ),
     ),
     hours={
         TUE: (_t(11), (20, 0)),
@@ -152,20 +199,25 @@ SALON = BusinessSpec(
     jummah=(_t(12, 45), _t(14, 15)),
 )
 
-# Fake customers. Names are common in Karachi; numbers are placeholders.
+# Fake customers. Names are common in Karachi; the numbers follow Pakistan's
+# `03XX` mobile shape but are placeholders that cannot reach anyone.
+#
+# Stored as canonical 11 digits (`03000000001`) so a lookup by phone is an
+# indexed equality test; `app.tools.resolve.format_phone` adds the space back
+# for reading aloud and for the UI.
 CUSTOMERS = (
-    ("Ali Raza", "0300 0000001"),
-    ("Fatima Sheikh", "0300 0000002"),
-    ("Usman Tariq", "0300 0000003"),
-    ("Zainab Qureshi", "0300 0000004"),
-    ("Hassan Javed", "0300 0000005"),
-    ("Mariam Butt", "0300 0000006"),
-    ("Imran Shah", "0300 0000007"),
-    ("Sadia Noor", "0300 0000008"),
-    ("Kamran Alvi", "0300 0000009"),
-    ("Rabia Aslam", "0300 0000010"),
-    ("Omar Farooq", "0300 0000011"),
-    ("Hira Mansoor", "0300 0000012"),
+    ("Ali Raza", "03000000001"),
+    ("Fatima Sheikh", "03000000002"),
+    ("Usman Tariq", "03000000003"),
+    ("Zainab Qureshi", "03000000004"),
+    ("Hassan Javed", "03000000005"),
+    ("Mariam Butt", "03000000006"),
+    ("Imran Shah", "03000000007"),
+    ("Sadia Noor", "03000000008"),
+    ("Kamran Alvi", "03000000009"),
+    ("Rabia Aslam", "03000000010"),
+    ("Omar Farooq", "03000000011"),
+    ("Hira Mansoor", "03000000012"),
 )
 
 
@@ -246,6 +298,7 @@ async def _create_business(
             duration_minutes=svc.duration_minutes,
             price=svc.price,
             description=svc.description,
+            aliases=list(svc.aliases),
         )
         chosen = svc.practitioners or tuple(range(len(people)))
         service.practitioners = [people[i] for i in chosen]
@@ -412,7 +465,7 @@ async def seed(session: AsyncSession, *, today: dt.date | None = None) -> dict[s
         CallbackRequest(
             business_id=clinic.id,
             customer_name="Sadia Noor",
-            phone="0300 0000008",
+            phone="03000000008",
             reason="Asked whether the clinic takes her insurance plan.",
         )
     )

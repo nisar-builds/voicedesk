@@ -41,6 +41,53 @@ def today() -> dt.date:
     return dt.date(2027, 1, 6)
 
 
+# The instant every tool test runs at: Wednesday 6 January 2027, 10:00 in
+# Karachi. Fixed, so "tomorrow" and "next Monday" mean the same thing in every
+# test, and so a slot at 17:00 is always in the future.
+NOW = dt.datetime(2027, 1, 6, 10, 0, tzinfo=KARACHI).astimezone(dt.UTC)
+
+
+@pytest.fixture
+def now() -> dt.datetime:
+    return NOW
+
+
+@pytest_asyncio.fixture
+async def ctx(session: AsyncSession):
+    """A clinic with staff, services and hours — and an empty diary.
+
+    The seed's two weeks of appointments are cleared: a test that books 17:00
+    should fail because of the rule under test, never because the seed's
+    pseudo-random diary happened to take that slot. Tests that need a clash
+    create one themselves, which also documents what the clash is.
+    """
+    from sqlalchemy import delete
+
+    from app.db.models import Booking
+    from app.seed import seed
+    from app.tools import build_context
+
+    await seed(session, today=NOW.astimezone(KARACHI).date())
+    await session.execute(delete(Booking))
+    await session.commit()
+    return await build_context(session, slug="clinic", now=NOW)
+
+
+@pytest_asyncio.fixture
+async def salon_ctx(session: AsyncSession):
+    """The salon preset, also with an empty diary."""
+    from sqlalchemy import delete
+
+    from app.db.models import Booking
+    from app.seed import seed
+    from app.tools import build_context
+
+    await seed(session, today=NOW.astimezone(KARACHI).date())
+    await session.execute(delete(Booking))
+    await session.commit()
+    return await build_context(session, slug="salon", now=NOW)
+
+
 @pytest_asyncio.fixture
 async def session() -> AsyncIterator[AsyncSession]:
     """An in-memory SQLite session with the full schema.
@@ -72,8 +119,12 @@ async def session() -> AsyncIterator[AsyncSession]:
 
 
 @pytest_asyncio.fixture
-async def pg_session() -> AsyncIterator[AsyncSession]:
-    """A session on a throwaway Postgres database with the real constraints."""
+async def pg_sessionmaker():
+    """A sessionmaker on a throwaway Postgres database with the real constraints.
+
+    A maker rather than a single session, because proving the exclusion
+    constraint works takes two connections writing at the same time.
+    """
     url = make_url(get_settings().database_url)
     if url.get_backend_name() != "postgresql":
         pytest.skip("DATABASE_URL is not PostgreSQL")
@@ -97,11 +148,41 @@ async def pg_session() -> AsyncIterator[AsyncSession]:
 
     maker = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     try:
-        async with maker() as s:
-            yield s
+        yield maker
     finally:
         await engine.dispose()
         admin = create_async_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
         async with admin.connect() as conn:
             await conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{test_db}"')
         await admin.dispose()
+
+
+@pytest_asyncio.fixture
+async def pg_session(pg_sessionmaker) -> AsyncIterator[AsyncSession]:
+    """One session on that throwaway database."""
+    async with pg_sessionmaker() as s:
+        yield s
+
+
+@pytest_asyncio.fixture
+async def pg_ctx(pg_sessionmaker):
+    """A seeded clinic on real PostgreSQL, diary emptied, plus the sessionmaker.
+
+    Returns `(build, sessionmaker)`: `build(session)` makes a ToolContext at the
+    same fixed instant, so a test can drive two concurrent callers.
+    """
+    from sqlalchemy import delete
+
+    from app.db.models import Booking
+    from app.seed import seed
+    from app.tools import build_context
+
+    async with pg_sessionmaker() as setup:
+        await seed(setup, today=NOW.astimezone(KARACHI).date())
+        await setup.execute(delete(Booking))
+        await setup.commit()
+
+    async def build(session: AsyncSession):
+        return await build_context(session, slug="clinic", now=NOW)
+
+    return build, pg_sessionmaker

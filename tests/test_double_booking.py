@@ -26,8 +26,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Booking, Business, Customer, Practitioner, Service
 from tests.factories import karachi
 
-pytestmark = pytest.mark.asyncio
-
 START = karachi(2027, 1, 6, 10, 0)
 END = karachi(2027, 1, 6, 10, 20)
 

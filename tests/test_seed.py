@@ -21,8 +21,6 @@ from app.domain.timeutil import local_date, local_time
 from app.seed import CLINIC, SALON, seed
 from tests.factories import KARACHI
 
-pytestmark = pytest.mark.asyncio
-
 # A fixed Wednesday, so the seeded window never shifts between runs.
 TODAY = dt.date(2027, 1, 6)
 
@@ -189,7 +187,26 @@ async def test_phone_numbers_are_obvious_placeholders(seeded: AsyncSession) -> N
     customers = (await seeded.scalars(select(Customer))).all()
     assert customers
     for customer in customers:
-        assert customer.phone.startswith("0300 00000"), customer.phone
+        assert customer.phone.startswith("030000000"), customer.phone
+
+
+async def test_phone_numbers_are_stored_as_canonical_digits(
+    seeded: AsyncSession,
+) -> None:
+    """Stored as 11 digits so a lookup by number is an indexed equality test.
+
+    `app.tools.resolve.format_phone` puts the space back for reading aloud.
+    """
+    from app.db.models import CallbackRequest, Customer
+    from app.tools.resolve import format_phone, normalise_phone
+
+    numbers = [c.phone for c in (await seeded.scalars(select(Customer))).all()]
+    numbers += [c.phone for c in (await seeded.scalars(select(CallbackRequest))).all()]
+    assert numbers
+    for number in numbers:
+        assert number.isdigit() and len(number) == 11, number
+        assert normalise_phone(number) == number, "already canonical"
+    assert format_phone(numbers[0]).count(" ") == 1
 
 
 async def test_there_is_an_open_callback_for_the_staff_page(
