@@ -41,6 +41,14 @@ class ResultCode(StrEnum):
     BOOKING_NOT_FOUND = "booking_not_found"
     AMBIGUOUS_BOOKING = "ambiguous_booking"
 
+    # Decisions made by the gateway rather than by a tool.
+    # A write that passed every rule and is waiting for the caller's yes. `ok`
+    # is True — the proposal is sound — but nothing has been written.
+    AWAITING_CONFIRMATION = "awaiting_confirmation"
+    NOTHING_TO_CONFIRM = "nothing_to_confirm"
+    TOOL_UNKNOWN = "tool_unknown"
+    INVALID_ARGUMENTS = "invalid_arguments"
+
 
 @dataclass(frozen=True, slots=True)
 class ToolResult:

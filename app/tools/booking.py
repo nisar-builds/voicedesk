@@ -394,7 +394,7 @@ async def book_appointment(
         named = f"{person.title} {person.name}".strip() if person is not None else None
         return await _slot_taken(ctx, found.id, when, asked_for=named)
 
-    await ctx.session.commit()
+    await ctx.commit()
     await ctx.session.refresh(taken, ["service", "practitioner"])
     details = _describe(taken, ctx)
     return ToolResult.success(
@@ -445,6 +445,10 @@ async def _book_one(ctx, service, candidates, customer, start, end) -> Booking |
         except IntegrityError:
             await savepoint.rollback()
             continue
+        # Released on success as well as on failure. Leaving it open happens to
+        # work when a commit follows, but not when this runs inside another
+        # savepoint — which is exactly what the gateway's preview does.
+        await savepoint.commit()
         return booking
     return None
 
@@ -706,17 +710,24 @@ async def reschedule_appointment(
     if chosen is None:
         return await _slot_taken(ctx, service_id, when)
 
+    # The move happens inside a savepoint so that the exclusion constraint
+    # firing undoes this appointment's change and nothing else. A bare
+    # `session.rollback()` here would discard the whole transaction, which
+    # matters when this is running inside the gateway's preview savepoint.
+    savepoint = await ctx.session.begin_nested()
     booking.practitioner_id = chosen
     booking.starts_at = when
     booking.ends_at = end
     booking.notes = f"Rescheduled from {was}."
     try:
-        await ctx.session.commit()
+        await ctx.session.flush()
     except IntegrityError:
         # The backstop fired: someone took the slot between the check and the
         # write. Nothing is saved, so the caller still has their appointment.
-        await ctx.session.rollback()
+        await savepoint.rollback()
         return await _slot_taken(ctx, service_id, when)
+    await savepoint.commit()
+    await ctx.commit()
 
     await ctx.session.refresh(booking, ["service", "practitioner"])
     details = _describe(booking, ctx)
@@ -751,7 +762,7 @@ async def cancel_appointment(
 
     details = _describe(booking, ctx)
     booking.status = "cancelled"
-    await ctx.session.commit()
+    await ctx.commit()
     return ToolResult.success(
         f"Cancelled: {details['service']} on {details['when']}.",
         **{**details, "status": "cancelled"},
@@ -884,7 +895,7 @@ async def create_callback_request(
         status="open",
     )
     ctx.session.add(request)
-    await ctx.session.commit()
+    await ctx.commit()
     return ToolResult.success(
         f"Noted — someone will call {format_phone(normalised)} back.",
         callback_id=request.id,

@@ -22,7 +22,25 @@ from app.domain.slots import Busy, OpenWindow, RecurringBreakWindow, Schedule
 
 
 async def get_business(session: AsyncSession, slug: str) -> Business | None:
-    return await session.scalar(select(Business).where(Business.slug == slug))
+    """The business, with everything the system prompt and the tools will read.
+
+    Loaded eagerly in one go rather than lazily on demand: under asyncio a lazy
+    relationship read raises MissingGreenlet instead of quietly issuing a
+    query, and `build_system_prompt` is deliberately synchronous — it walks
+    hours, services and staff to build a string, and should not be an async
+    function because of how its data happens to arrive.
+    """
+    return await session.scalar(
+        select(Business)
+        .where(Business.slug == slug)
+        .options(
+            selectinload(Business.services),
+            selectinload(Business.practitioners),
+            selectinload(Business.opening_hours),
+            selectinload(Business.breaks),
+            selectinload(Business.holidays),
+        )
+    )
 
 
 async def load_schedule(session: AsyncSession, business: Business) -> Schedule:

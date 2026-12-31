@@ -13,13 +13,13 @@ enforced in code, and measured latency and cost per call.
 
 ## Status
 
-Built in phases. **Phases 1 and 2 of 6 are complete.**
+Built in phases. **Phases 1 to 3 of 6 are complete.**
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Schema, migrations, clinic + salon seed data, slot engine | **done** |
 | 2 | Tool functions, booking rules, relative date parsing | **done** |
-| 3 | Provider layer (STT/LLM/TTS) with fakes, conversation loop | |
+| 3 | Provider layer (STT/LLM/TTS) with fakes, conversation loop | **done** |
 | 4 | FastAPI endpoints, staff WebSocket, latency + cost logging | |
 | 5 | React caller page (push-to-talk, Web Speech, playback) | |
 | 6 | React staff page, Docker, screenshots, DEMO.md | |
@@ -113,11 +113,30 @@ browser mic -> browser speech-to-text -> text -> FastAPI
 
 Each stage is a provider behind an interface, chosen by environment variable:
 
-| Stage | Default | Alternative |
-|---|---|---|
-| Speech to text | `browser` — Web Speech API, no key, no cost | `openai` |
-| Language model | `claude` — `claude-haiku-5-5` | `openai` |
-| Text to speech | `browser` — `SpeechSynthesis`, no key | `openai` |
+| Stage | Default | Alternative | For tests |
+|---|---|---|---|
+| Speech to text | `browser` — Web Speech API, no key, no cost | `openai` | `fake` |
+| Language model | `claude` — `claude-haiku-5-5` | `openai` | `fake` |
+| Text to speech | `browser` — `SpeechSynthesis`, no key | `openai` | `fake` |
+
+Each stage is chosen independently by an environment variable, and model
+names come from the environment too, so trying a different model is a `.env`
+edit rather than a commit. No client is constructed until the first real
+call, which is why Phases 1 to 3 run and are tested without any key.
+
+The `fake` providers are what make that true: a scripted model that returns
+exactly the tool calls a test asks for, a speech-to-text that reads fixed
+lines, and a text-to-speech that returns a real playable silent WAV. The
+whole conversation — including a model that skips the read-back, invents a
+tool, loops forever, or gets refused by a safety classifier — is tested
+against them for nothing.
+
+> **Our settings are read from `VOICEDESK_`-prefixed variables.** They were
+> bare until `CLAUDE_EFFORT=high` turned up already set in the development
+> environment and silently overrode `.env` — on a voice call that means every
+> turn thinks for longer and costs more, with nothing to show why. The three
+> conventional names (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DATABASE_URL`)
+> are accepted with or without the prefix.
 
 Model names and prices come from the environment, never from a literal in the
 call site. See `.env.example`.
@@ -129,8 +148,29 @@ a write, returns a **read-back preview** for writes instead of performing them,
 and executes only once the caller has said yes. The rules — no booking in the
 past, none outside opening hours, no double booking — live in Python, so a
 model that skips the confirmation question still cannot book. Every attempt is
-written to an audit log. (The rules are in place as of Phase 2; the gateway
-that wraps them with confirm-before-act lands in Phase 3.)
+written to an audit log.
+
+**The preview is the real operation, rolled back.** A proposed booking runs the
+actual booking function, against the live diary, inside a savepoint that is
+then undone. So there is no second copy of the rules to drift out of step, and
+a read-back that says "five o'clock tomorrow with Dr Ayesha" is a time the
+database has already agreed to. Confirming re-runs it for real, which re-checks
+everything — a slot taken while the caller was being read the details is caught
+there rather than written over.
+
+Writing is therefore two round trips, structurally. `confirm` performs exactly
+what was last proposed and takes no arguments of its own, so a model cannot
+book something the caller never heard; `confirm` with nothing pending is a
+refusal, not a booking. A model that claims "Booked!" without confirming is
+simply lying, and the diary proves it — there is a test that asserts precisely
+that.
+
+That property is worth testing rather than asserting. An early version of the
+gateway reset a flag the preview depended on, so the "preview" quietly
+committed for real — caught by the test that asks a *second* database
+connection whether anything is visible, since an in-process check could be
+satisfied by a session that simply has not flushed yet. That test is still
+there.
 
 Each refusal carries a machine-readable code — `slot_taken`, `in_the_past`,
 `outside_opening_hours`, `service_unknown`, `ambiguous_booking` — and a message
@@ -201,12 +241,15 @@ anyone.
 ```
 app/
   config.py          settings + the token price table
-  domain/            pure booking logic: slots, timezone handling
+  domain/            pure booking logic: slots, dates, timezone handling
   db/                models, migrations' metadata, repository reads
+  tools/             the seven booking tools — where every rule is enforced
+  providers/         STT, LLM and TTS behind three interfaces, plus the fakes
+  conversation/      system prompt, tool schemas, the gateway, the turn loop
   seed.py            clinic + salon fixtures
   main.py            FastAPI app
 alembic/             migrations
-tests/               pytest; `-m postgres` for the constraint tests
+tests/               pytest; `-m postgres` for the constraint and loop tests
 web/                 React caller + staff pages (Phase 5-6)
 ```
 

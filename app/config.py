@@ -3,6 +3,15 @@
 Every model name and every price comes from the environment, never from a
 literal in the call site. `Prices.cost_usd()` is the single place token usage
 turns into dollars.
+
+**Our own settings are read from `VOICEDESK_`-prefixed variables.** They used
+to be bare — `CLAUDE_EFFORT`, `CLAUDE_MODEL` — until `CLAUDE_EFFORT=high`
+turned up already set in the environment and silently overrode `.env`, which on
+a voice call means every turn thinks for longer and costs more for no visible
+reason. Names that generic belong to whoever set them first. The three
+genuinely conventional names stay bare, because tooling everywhere expects
+them: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `DATABASE_URL` are each
+accepted either with or without the prefix.
 """
 
 from __future__ import annotations
@@ -11,8 +20,13 @@ from dataclasses import dataclass
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _either(name: str) -> AliasChoices:
+    """Accept the conventional bare name as well as the prefixed one."""
+    return AliasChoices(f"VOICEDESK_{name}", name)
 
 
 class Settings(BaseSettings):
@@ -20,16 +34,23 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Our knobs are namespaced; see the module docstring for why.
+        env_prefix="VOICEDESK_",
         # `model_` is a Pydantic-reserved prefix; our fields avoid it.
         protected_namespaces=(),
     )
 
     # --- Credentials -------------------------------------------------------
-    anthropic_api_key: str | None = None
-    openai_api_key: str | None = None
+    anthropic_api_key: str | None = Field(
+        default=None, validation_alias=_either("ANTHROPIC_API_KEY")
+    )
+    openai_api_key: str | None = Field(default=None, validation_alias=_either("OPENAI_API_KEY"))
 
     # --- Database ----------------------------------------------------------
-    database_url: str = "postgresql+asyncpg://voicedesk:voicedesk@localhost:5432/voicedesk"
+    database_url: str = Field(
+        default="postgresql+asyncpg://voicedesk:voicedesk@localhost:5432/voicedesk",
+        validation_alias=_either("DATABASE_URL"),
+    )
 
     # --- Provider selection ------------------------------------------------
     stt_provider: str = "browser"
@@ -38,8 +59,20 @@ class Settings(BaseSettings):
 
     # --- Model names -------------------------------------------------------
     claude_model: str = "claude-haiku-5-5"
+    # Thinking is on by default on Haiku 5.5 and costs latency on every turn,
+    # which a phone call cannot afford. Effort is the control; `budget_tokens`
+    # is removed from current models.
     claude_effort: str = "low"
     claude_max_tokens: int = 1024
+    # The SDK's own retry: it backs off on 429 and 5xx and honours retry-after,
+    # so there is no second retry loop in the provider.
+    claude_max_retries: int = Field(default=3, ge=0)
+    claude_timeout_seconds: float = Field(default=30.0, gt=0)
+
+    # How many tool round trips one caller turn may take before the loop gives
+    # up and offers a callback. A real turn needs one or two; a model stuck in
+    # a loop would otherwise bill indefinitely.
+    max_tool_rounds: int = Field(default=5, ge=1)
 
     openai_stt_model: str = "gpt-4o-mini-transcribe"
     openai_tts_model: str = "gpt-4o-mini-tts"

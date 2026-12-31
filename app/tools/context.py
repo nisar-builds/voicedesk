@@ -27,6 +27,18 @@ class ToolContext:
     schedule: Schedule
     settings: Settings
     now: dt.datetime
+    # When False a tool flushes instead of committing, so the caller decides
+    # whether the work survives. The gateway uses this to run a write for real
+    # inside a savepoint and roll it back — that is how a read-back can promise
+    # exactly what confirming will do, without a second copy of the rules.
+    autocommit: bool = True
+
+    async def commit(self) -> None:
+        """End the tool's work: durable, or only visible to this transaction."""
+        if self.autocommit:
+            await self.session.commit()
+        else:
+            await self.session.flush()
 
     @property
     def tz(self) -> ZoneInfo:
