@@ -13,7 +13,7 @@ enforced in code, and measured latency and cost per call.
 
 ## Status
 
-Built in phases. **Phases 1 to 4 of 6 are complete.** The backend is done; the React pages are next.
+Built in phases. **Phases 1 to 5 of 6 are complete.** The backend and the caller page are done; the staff page is next.
 
 | Phase | What | State |
 |---|---|---|
@@ -21,7 +21,7 @@ Built in phases. **Phases 1 to 4 of 6 are complete.** The backend is done; the R
 | 2 | Tool functions, booking rules, relative date parsing | **done** |
 | 3 | Provider layer (STT/LLM/TTS) with fakes, conversation loop | **done** |
 | 4 | FastAPI endpoints, staff WebSocket, latency + cost logging | **done** |
-| 5 | React caller page (push-to-talk, Web Speech, playback) | |
+| 5 | React caller page (push-to-talk, Web Speech, playback) | **done** |
 | 6 | React staff page, Docker, screenshots, DEMO.md | |
 
 Phases 1–3 need no API key and cost nothing to run.
@@ -163,6 +163,61 @@ It drives the same endpoints the React page will, against the real model, and
 prints a per-stage latency and cost table — which is what the measured table
 below is filled in from. It asks before spending anything, stops at a budget
 you can set, and stops immediately on an error no further turn can get past.
+
+---
+
+## The caller page
+
+React 19 + Vite + TypeScript + Tailwind in `web/`, TanStack Query for the
+request state.
+
+```bash
+uv run uvicorn app.main:app --reload
+```
+
+```bash
+cd web && npm install && npm run dev
+```
+
+Vite proxies `/api`, `/text`, `/voice` and `/ws` to port 8000, so the browser
+sees one origin: no CORS preflight on every turn, and the microphone
+permission is asked for once.
+
+A turn: hold the button → the browser recognises speech and the level meter
+moves → let go → the recognised text is posted to `/text/turn` → the reply is
+appended to the transcript and spoken aloud.
+
+**The transcript is not decoration.** Speech is gone the moment it is spoken,
+so "shall I confirm?" is only a fair question if the caller can see what they
+are confirming. A pending proposal says, in words, that nothing has been
+booked yet.
+
+**Typing works too.** It is the fallback where recognition is unavailable, and
+it goes through exactly the same code path — which is also what the page tests
+drive, since jsdom has no speech API.
+
+### Where the audio actually goes
+
+The careful version of the privacy claim. No audio reaches the VoiceDesk
+server — only text does, which is a real property of this design. But MDN is
+explicit that this is not the same as the audio staying on the machine:
+
+> On some browsers, speech recognition uses a server-based recognition engine
+> by default. Your audio is sent to a web service for recognition processing,
+> so recognition won't work offline unless you require on-device recognition
+> using `processLocally`.
+
+So the page says both things. `PREFER_LOCAL` in `web/src/CallerPage.tsx` turns
+on `processLocally`, and the notice under the button changes to match.
+
+### Browser support
+
+Recognition needs Chrome 139+, Edge, Safari 14.1+ (`webkitSpeechRecognition`,
+still the only spelling there) or Firefox 160+. Both spellings are
+feature-detected. Where it is missing the page says which browsers work and
+leaves the typing box enabled, rather than showing a dead button.
+
+`SpeechSynthesis`, used for the reply, is Baseline and needs none of this.
 
 ---
 
