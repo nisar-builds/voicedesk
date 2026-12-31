@@ -296,13 +296,6 @@ class Gateway:
             ),
         )
 
-    # -- what the model is told about the pending proposal -------------------
-
-    @property
-    def pending_read_back(self) -> str | None:
-        pending = self._conversation.pending_action
-        return pending["read_back"] if pending else None
-
 
 def _loggable(value: Any) -> Any:
     """Make a value safe to store as JSON, whatever the model sent."""

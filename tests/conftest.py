@@ -186,3 +186,48 @@ async def pg_ctx(pg_sessionmaker):
         return await build_context(session, slug="clinic", now=NOW)
 
     return build, pg_sessionmaker
+
+
+# ---------------------------------------------------------------------------
+# The HTTP surface
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def api(session: AsyncSession):
+    """An HTTP client on the app, wired to the test session and the fakes.
+
+    Four things are overridden, and each would otherwise reach outside the
+    test: the database session (the app builds its own engine), the clock (so
+    "tomorrow evening" means the same Thursday in every run), and the three
+    providers (so no key is needed and nothing is billed).
+
+    The language model is returned alongside the client so a test can script
+    the next turn: `llm.script = [...]`.
+    """
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api.deps import get_now
+    from app.db.session import get_session
+    from app.main import app
+    from app.providers.fake import FakeLanguageModel, FakeSpeechToText, FakeTextToSpeech
+    from app.seed import seed
+
+    await seed(session, today=NOW.astimezone(KARACHI).date())
+    await session.commit()
+
+    llm = FakeLanguageModel(script=[], name="fake", model="fake-model")
+    fakes = {"stt": FakeSpeechToText(), "llm": llm, "tts": FakeTextToSpeech()}
+
+    app.dependency_overrides[get_session] = lambda: session
+    app.dependency_overrides[get_now] = lambda: NOW
+    try:
+        async with LifespanManager(app):
+            # Replace the real providers the lifespan just built.
+            app.state.providers = fakes
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                yield client, llm, fakes
+    finally:
+        app.dependency_overrides.clear()

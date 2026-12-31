@@ -44,7 +44,7 @@ from sqlalchemy import select
 from app.conversation.gateway import Gateway, GatewayDecision
 from app.conversation.prompt import build_system_prompt, turn_state_note
 from app.conversation.schema import tool_specs
-from app.db.models import Conversation, Turn
+from app.db.models import CallbackRequest, Conversation, Turn
 from app.providers.base import (
     Block,
     LanguageModel,
@@ -64,10 +64,25 @@ __all__ = ["ConversationLoop", "TurnOutcome", "start_conversation"]
 
 log = logging.getLogger("voicedesk.loop")
 
-# What the assistant says when it genuinely cannot continue. Spoken, not
-# logged: the caller is owed an answer even when the model is unavailable.
-FALLBACK_REPLY = "Sorry, I'm having trouble on my end. Let me have someone call you back."
-LOOPING_REPLY = "Sorry, I'm going round in circles on that one. Let me have someone call you back."
+# What the assistant says when it genuinely cannot continue. The caller is owed
+# an answer even when the model is unavailable.
+#
+# There are two versions of each because a promise has to be keepable. When the
+# caller's number is already known, a real callback request is written and the
+# reply says so. When it is not, the reply gives them the clinic's number
+# instead of promising a call that nothing would ever make — an earlier version
+# promised the callback either way and created nothing, which is exactly the
+# gap this whole project exists to close.
+TROUBLE = "Sorry, I'm having trouble on my end."
+LOOPING = "Sorry, I'm going round in circles on that one."
+WILL_CALL_BACK = "I've asked someone to call you back."
+
+
+def _cannot_continue(reason: str, *, phone_known: bool, business_phone: str) -> str:
+    opening = LOOPING if reason == "max_tool_rounds" else TROUBLE
+    if phone_known:
+        return f"{opening} {WILL_CALL_BACK}"
+    return f"{opening} Please call us on {business_phone} and someone will help you."
 
 
 @dataclass(slots=True)
@@ -178,7 +193,6 @@ class ConversationLoop:
             except ProviderError as exc:
                 log.warning("provider failed on round %d: %s", round_number, exc)
                 degraded = f"provider_error: {exc}"
-                reply_text = FALLBACK_REPLY
                 break
 
             usage = usage + reply.usage
@@ -190,14 +204,12 @@ class ConversationLoop:
             if reply.refused:
                 log.warning("the model declined the request")
                 degraded = "refusal"
-                reply_text = FALLBACK_REPLY
                 break
             if reply.stop_reason == "schema_enforcement_failed":
                 # The model could not satisfy a strict schema. Nothing it asked
                 # for is trustworthy, so none of it is run.
                 log.warning("schema enforcement failed; discarding the turn")
                 degraded = "schema_enforcement_failed"
-                reply_text = FALLBACK_REPLY
                 break
 
             history.append(Message(role="assistant", content=reply.content))
@@ -224,16 +236,23 @@ class ConversationLoop:
         else:
             log.warning("gave up after %d tool rounds", self._ctx.settings.max_tool_rounds)
             degraded = "max_tool_rounds"
-            reply_text = LOOPING_REPLY
-
-        if not reply_text:
-            # The model called tools and then said nothing. Rather than play
-            # silence, the last tool's own message is spoken — it is already
-            # written to be said out loud.
-            reply_text = decisions[-1].result.message if decisions else FALLBACK_REPLY
 
         self._save_history(history)
         self._remember_caller(decisions)
+
+        if degraded is not None:
+            # Nothing usable came back. Leave the caller with something they can
+            # act on, and make the promise true before making it.
+            reply_text = await self._cannot_continue(degraded)
+        elif not reply_text:
+            # The model called tools and then said nothing. Rather than play
+            # silence, the last tool's own message is spoken — it is already
+            # written to be said out loud.
+            reply_text = (
+                decisions[-1].result.message
+                if decisions
+                else await self._cannot_continue("said_nothing")
+            )
         return await self._finish(
             caller_text=text,
             reply_text=reply_text,
@@ -244,6 +263,44 @@ class ConversationLoop:
             degraded=degraded,
             model=self._llm.model,
         )
+
+    async def _cannot_continue(self, reason: str) -> str:
+        """Say the assistant has failed, and leave the caller somewhere to go.
+
+        When the number is known, a real callback request is written and the
+        reply says so. When it is not, the reply gives the clinic's number
+        rather than promising a call nothing would make.
+        """
+        phone = self._conversation.phone
+        if phone:
+            request = CallbackRequest(
+                business_id=self._ctx.business.id,
+                customer_name=self._conversation.customer_name or "",
+                phone=phone,
+                reason=(
+                    f"The assistant could not finish the call ({reason}). "
+                    f"Last thing the caller said: "
+                    f"{self._last_caller_words() or 'nothing recorded'}"
+                ),
+                status="open",
+            )
+            self._ctx.session.add(request)
+            await self._ctx.session.commit()
+            log.info("callback %s raised for %s after %s", request.id, phone, reason)
+
+        return _cannot_continue(
+            reason,
+            phone_known=bool(phone),
+            business_phone=self._ctx.business.phone,
+        )
+
+    def _last_caller_words(self) -> str:
+        for message in reversed(self._conversation.wire_history or []):
+            if message.get("role") == "user":
+                for block in message.get("content", []):
+                    if block.get("kind") == "text" and block.get("text"):
+                        return str(block["text"])[:200]
+        return ""
 
     # -- history ------------------------------------------------------------
 
@@ -337,6 +394,7 @@ class ConversationLoop:
                     index=index,
                     role="caller",
                     text=caller_text,
+                    created_at=self._ctx.now,
                 )
             )
             index += 1
@@ -346,6 +404,11 @@ class ConversationLoop:
                 index=index,
                 role="assistant",
                 text=reply_text,
+                # The turn's own instant, not the database's clock. Every other
+                # time in this system comes from ctx.now — opening hours, "tomorrow",
+                # whether a slot is in the past — and a transcript stamped from a
+                # different clock cannot be lined up against any of them.
+                created_at=self._ctx.now,
                 llm_ms=llm_ms,
                 tts_ms=tts_ms,
                 total_ms=total_ms,

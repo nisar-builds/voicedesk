@@ -323,3 +323,53 @@ def test_the_weekday_is_the_karachi_weekday() -> None:
     assert moment.weekday() == 3  # Thursday, in UTC
     assert parse_day("friday", now=moment, tz=KARACHI) == dt.date(2027, 1, 8)
     assert parse_day("today", now=moment, tz=KARACHI) == dt.date(2027, 1, 8)
+
+
+# ---------------------------------------------------------------------------
+# Which number in the sentence is the hour
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "7 January at 6 pm",
+        "January 7 at 6pm",
+        "the 7th of January at 6 pm",
+        "7 jan at 6 pm",
+    ],
+)
+def test_a_day_number_is_not_mistaken_for_the_hour(said) -> None:
+    """An explicit am or pm wins over whichever number came first.
+
+    Found by driving the live server: "7 January at 6 pm" booked 7 pm. The
+    earliest number in the sentence was taken as the hour, and the word "at"
+    appearing later in the string was read as if it introduced it — so the day
+    number became the time and the caller's actual "6 pm" was discarded. An
+    hour wrong is worse than not understood, because nothing looks broken.
+    """
+    parsed = when(said)
+    assert parsed.day == dt.date(2027, 1, 7)
+    assert parsed.start == dt.time(18, 0)
+    assert parsed.ampm_assumed is False
+
+
+def test_a_month_after_a_number_is_a_date_not_an_hour() -> None:
+    parsed = when("7 January")
+    assert parsed.day == dt.date(2027, 1, 7)
+    assert parsed.start is None, "no time was said, so none should be invented"
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        ("at 5", dt.time(17, 0)),
+        ("5 o clock", dt.time(17, 0)),
+        ("5 baje", dt.time(17, 0)),
+        ("at six", dt.time(18, 0)),
+        ("tomorrow evening at six", dt.time(18, 0)),
+    ],
+)
+def test_a_bare_hour_is_still_understood(said, expected) -> None:
+    """Reordering the branches must not cost the am/pm-free phrasings."""
+    assert when(said).start == expected

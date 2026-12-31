@@ -13,14 +13,14 @@ enforced in code, and measured latency and cost per call.
 
 ## Status
 
-Built in phases. **Phases 1 to 3 of 6 are complete.**
+Built in phases. **Phases 1 to 4 of 6 are complete.** The backend is done; the React pages are next.
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Schema, migrations, clinic + salon seed data, slot engine | **done** |
 | 2 | Tool functions, booking rules, relative date parsing | **done** |
 | 3 | Provider layer (STT/LLM/TTS) with fakes, conversation loop | **done** |
-| 4 | FastAPI endpoints, staff WebSocket, latency + cost logging | |
+| 4 | FastAPI endpoints, staff WebSocket, latency + cost logging | **done** |
 | 5 | React caller page (push-to-talk, Web Speech, playback) | |
 | 6 | React staff page, Docker, screenshots, DEMO.md | |
 
@@ -75,6 +75,76 @@ nothing at all until Phase 4 — Phases 1–3 make no model calls.
 Any PostgreSQL 16 will do. The role needs permission to
 `CREATE EXTENSION btree_gist` (the compose superuser has it); point
 `DATABASE_URL` at it and run the migration.
+
+---
+
+## The API
+
+| | |
+|---|---|
+| `POST /api/conversations` | Open a call. Tells the page how this deployment is wired. |
+| `POST /text/turn` | **The real path.** The browser recognised the speech; this takes the words. |
+| `POST /voice/turn` | Audio in, for the server-side STT swap. 400 on the default path, with the variable to change. |
+| `POST /api/conversations/{id}/end` | Hang up. Anything awaiting confirmation is dropped. |
+| `GET /api/staff/overview` | Today, tomorrow, callbacks, live calls, cost. Everything in one request. |
+| `WS /ws/staff` | What has changed since. Send-only. |
+| `GET /api/business`, `GET /api/slots`, `GET /health` | Read-only. |
+
+`/text/turn` is the default because recognition happens in the browser, which
+is why the default pipeline needs no audio infrastructure and no second key.
+
+A turn answers with the reply, what it cost, where the time went, and what the
+gateway decided:
+
+```json
+{
+  "reply_text": "That's a consultation at five tomorrow. Shall I confirm?",
+  "awaiting_confirmation": true,
+  "tool_calls": [
+    {"tool": "book_appointment", "decision": "previewed", "ok": true,
+     "code": "awaiting_confirmation", "booking_id": null}
+  ],
+  "cost": {"input_tokens": 1200, "output_tokens": 40, "usd": 0.00028,
+           "stt_ms": 0, "llm_ms": 740, "tts_ms": 0, "total_ms": 762},
+  "degraded": null
+}
+```
+
+`decision: "previewed"` with `booking_id: null` is the confirm-before-act
+contract as the browser sees it: the caller has been read the details and
+nothing has been written. A second connection to the database sees no new row
+until `confirm` runs — there is a test that checks exactly that, over HTTP,
+against real PostgreSQL.
+
+### Retries, and failing honestly
+
+Backoff on 429 and 5xx is the Anthropic SDK's own: it retries 408, 409, 429 and
+5xx with exponential backoff and jitter, and obeys `retry-after` when the API
+sends one. There is no second retry loop here — wrapping a client that already
+retries multiplies the wait a caller sits through, and a hand-rolled loop would
+ignore that header.
+
+What this layer adds is the honest answer once retries are exhausted. A turn
+whose model is unreachable still returns **200 with something to say**, because
+a 500 would leave the caller listening to silence; the failure is reported in
+`degraded`. A failure before the conversation starts — transcription down — is
+a 503 with `Retry-After` when it may recover and a 502 when it will not, since
+a browser that retries a permanent failure just prolongs the silence.
+
+When the assistant cannot continue and the caller's number is known, a real
+callback request is written and the reply says someone will ring back. When it
+is not known, the reply gives the clinic's number instead — a promise nothing
+would keep is worse than no promise.
+
+### One turn at a time
+
+Turns within a call are serialised. Two at once would interleave appends to the
+conversation history, and an edited history is what the preserved-thinking
+check rejects; worse, both could reach `confirm`. A caller cannot talk over
+themselves, but a retried request or a double-tapped button can.
+
+Per-process, like the staff feed — honest for one clinic on one worker, and
+Redis pub/sub is the upgrade, behind the same interface.
 
 ---
 

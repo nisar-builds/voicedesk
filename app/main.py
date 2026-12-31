@@ -1,13 +1,14 @@
 """FastAPI application.
 
-Phase 1 exposes only enough to prove the stack is wired: health, the seeded
-business, and a read-only slot search. The conversation endpoints
-(`/text/turn`, `/voice/turn`) and the staff WebSocket arrive in Phase 4.
+The read-only endpoints below (`/health`, `/api/business`, `/api/slots`) are
+what the staff page and a curl check read. The conversation itself lives in
+`app.api.turns`, and the staff feed in `app.api.staff`.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -16,6 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api import staff, turns
+from app.api.deps import build_providers
 from app.config import Settings, get_settings
 from app.db.repository import (
     busy_between,
@@ -28,12 +31,30 @@ from app.db.session import dispose_engine, get_session
 from app.domain.slots import free_slots
 from app.domain.timeutil import format_local, to_utc
 
+log = logging.getLogger("voicedesk")
+
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
+    """Build the providers once, and let go of the database on the way out.
+
+    Constructing them here rather than per request keeps the HTTP connection
+    pool warm — rebuilding a client every turn adds a handshake the caller
+    waits through. None of them opens a connection or reads a key at startup,
+    so the app still starts with no credentials configured.
+    """
+    settings = get_settings()
+    application.state.providers = build_providers(settings)
+    log.info(
+        "providers ready — stt=%s llm=%s (%s) tts=%s",
+        application.state.providers["stt"].name,
+        application.state.providers["llm"].name,
+        application.state.providers["llm"].model,
+        application.state.providers["tts"].name,
+    )
     yield
     await dispose_engine()
 
@@ -52,6 +73,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(turns.router)
+app.include_router(staff.router)
 
 
 class ServiceOut(BaseModel):

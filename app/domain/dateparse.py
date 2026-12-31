@@ -352,19 +352,32 @@ def _parse_exact_time(said: str) -> tuple[dt.time | None, bool]:
     if match:
         return _build_time(_to_number(match[1]), 30, _meridiem_in(said))
 
-    # "5 pm", "5pm", "at 5", "5 o clock", "5 baje"
-    match = re.search(
-        rf"\b(?:at\s+)?(\d{{1,2}}|{numbers})\s*(am|pm)?"
-        r"(?:\s*(?:o\s*clock|oclock|baje|bajay))?\b",
-        said,
-    )
-    if match and (match[2] or re.search(r"\b(o\s*clock|oclock|baje|bajay|at)\b", said)):
-        return _build_time(_to_number(match[1]), 0, match[2])
-
-    # A bare "5 pm" where "at" was never said.
+    # From here the hour is a bare number, so which number is picked matters.
+    # An explicit am or pm is checked first, before anything else: in
+    # "7 january at 6 pm" the day number comes first in the sentence, and
+    # taking the earliest number booked the caller an hour late — the word
+    # "at" was found later in the string and read as if it introduced the 7.
     match = re.search(rf"\b(\d{{1,2}}|{numbers})\s*(am|pm)\b", said)
     if match:
         return _build_time(_to_number(match[1]), 0, match[2])
+
+    # "at 5" — the number the caller actually introduced as a time. A number
+    # followed by a month is part of a date ("at 7 january"), never the hour.
+    months = "|".join(_MONTHS)
+    match = re.search(
+        rf"\bat\s+(\d{{1,2}}|{numbers})\b(?!\s*(?:{months})\b)",
+        said,
+    )
+    if match:
+        return _build_time(_to_number(match[1]), 0, None)
+
+    # "5 o clock", "5 baje"
+    match = re.search(
+        rf"\b(\d{{1,2}}|{numbers})\s*(?:o\s*clock|oclock|baje|bajay)\b",
+        said,
+    )
+    if match:
+        return _build_time(_to_number(match[1]), 0, _meridiem_in(said))
 
     return None, False
 

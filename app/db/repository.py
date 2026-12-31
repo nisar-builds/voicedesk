@@ -21,6 +21,31 @@ from app.db.models import (
 from app.domain.slots import Busy, OpenWindow, RecurringBreakWindow, Schedule
 
 
+def _business_query():
+    """The eager loads every caller of a Business needs.
+
+    Shared so that loading by slug and loading by id cannot drift apart: a
+    missing `selectinload` here surfaces as MissingGreenlet deep inside the
+    prompt builder, a long way from the cause.
+    """
+    return select(Business).options(
+        selectinload(Business.services),
+        selectinload(Business.practitioners),
+        selectinload(Business.opening_hours),
+        selectinload(Business.breaks),
+        selectinload(Business.holidays),
+    )
+
+
+async def get_business_by_id(session: AsyncSession, business_id: int) -> Business | None:
+    """Resolve a live conversation's own business.
+
+    By id, not by a slug the client sent: a caller must not be able to move a
+    call in progress to another business by editing a query parameter.
+    """
+    return await session.scalar(_business_query().where(Business.id == business_id))
+
+
 async def get_business(session: AsyncSession, slug: str) -> Business | None:
     """The business, with everything the system prompt and the tools will read.
 
@@ -30,17 +55,7 @@ async def get_business(session: AsyncSession, slug: str) -> Business | None:
     hours, services and staff to build a string, and should not be an async
     function because of how its data happens to arrive.
     """
-    return await session.scalar(
-        select(Business)
-        .where(Business.slug == slug)
-        .options(
-            selectinload(Business.services),
-            selectinload(Business.practitioners),
-            selectinload(Business.opening_hours),
-            selectinload(Business.breaks),
-            selectinload(Business.holidays),
-        )
-    )
+    return await session.scalar(_business_query().where(Business.slug == slug))
 
 
 async def load_schedule(session: AsyncSession, business: Business) -> Schedule:

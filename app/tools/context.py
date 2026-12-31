@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.db.models import Business
-from app.db.repository import get_business, load_schedule
+from app.db.repository import get_business, get_business_by_id, load_schedule
 from app.domain.slots import Schedule
 
 
@@ -53,14 +53,25 @@ async def build_context(
     session: AsyncSession,
     *,
     slug: str | None = None,
+    business_id: int | None = None,
     now: dt.datetime | None = None,
     settings: Settings | None = None,
 ) -> ToolContext:
-    """Load the business and its schedule once per turn."""
+    """Load the business and its schedule once per turn.
+
+    By `business_id` for a conversation already under way, by `slug` when one
+    is starting. The id wins when both are given.
+    """
     settings = settings or get_settings()
-    business = await get_business(session, slug or settings.business_slug)
-    if business is None:
-        raise LookupError(f"no seeded business '{slug or settings.business_slug}'")
+    if business_id is not None:
+        business = await get_business_by_id(session, business_id)
+        if business is None:
+            raise LookupError(f"no business with id {business_id}")
+    else:
+        wanted = slug or settings.business_slug
+        business = await get_business(session, wanted)
+        if business is None:
+            raise LookupError(f"no seeded business '{wanted}'")
     return ToolContext(
         session=session,
         business=business,

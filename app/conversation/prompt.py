@@ -18,8 +18,6 @@ Two deliberate choices about what the prompt does *not* contain:
 
 from __future__ import annotations
 
-import datetime as dt
-
 from app.domain.timeutil import format_local
 from app.tools.context import ToolContext
 
@@ -146,7 +144,3 @@ def turn_state_note(ctx: ToolContext, *, pending: str | None = None) -> str:
             "anything, call discard_pending."
         )
     return " ".join(lines)
-
-
-def today_in(ctx: ToolContext) -> dt.date:
-    return ctx.today

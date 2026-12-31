@@ -15,7 +15,7 @@ import json
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.conversation import ConversationLoop, start_conversation
 from app.conversation.schema import (
@@ -483,7 +483,7 @@ async def test_a_model_stuck_in_a_loop_is_cut_off_and_offers_a_callback(ctx, cal
     outcome = await loop.say("What time do you close?")
 
     assert outcome.degraded == "max_tool_rounds"
-    assert "call you back" in outcome.reply_text
+    assert "going round in circles" in outcome.reply_text
     assert llm.calls == ctx.settings.max_tool_rounds
 
 
@@ -497,7 +497,10 @@ async def test_a_refusal_from_the_model_is_not_spoken_as_silence(ctx, call) -> N
 
     assert outcome.degraded == "refusal"
     assert outcome.reply_text, "the caller is owed an answer"
-    assert "call you back" in outcome.reply_text
+    # Nothing is known about this caller, so no callback is promised — the
+    # clinic's own number is given instead.
+    assert "021 3500 0000" in outcome.reply_text
+    assert "call you back" not in outcome.reply_text
 
 
 async def test_a_failed_schema_runs_none_of_that_turns_tools(ctx, call) -> None:
@@ -901,3 +904,61 @@ async def test_the_whole_loop_runs_on_postgres(pg_ctx) -> None:
         outcome = await loop.say("Anything tomorrow evening?")
         assert outcome.decisions[0].decision == "executed"
         assert outcome.reply_text == "Five o'clock suit you?"
+
+
+async def test_a_promised_callback_is_actually_created(ctx, call) -> None:
+    """The assistant may only promise a call that something will make.
+
+    An earlier version said "I've asked someone to call you back" on every
+    failure and wrote nothing at all, so the promise reached the caller and
+    never reached the staff page.
+    """
+    from app.providers.base import ProviderError
+
+    conversation, build = call
+
+    # First establish who is calling, the way a real conversation would.
+    loop, _ = build(
+        use_tool("list_my_appointments", phone="0300 0000001"),
+        say("You have nothing booked at the moment."),
+    )
+    await loop.say("What have I got booked? It's 0300 0000001.")
+    assert conversation.phone == "03000000001"
+
+    before = await ctx.session.scalar(
+        select(func.count()).select_from(CallbackRequest).where(CallbackRequest.status == "open")
+    )
+
+    llm = FakeLanguageModel(
+        script=[], name="fake", model="fake-model", fail_with=ProviderError("502 upstream")
+    )
+    loop = ConversationLoop(ctx=ctx, llm=llm, tts=FakeTextToSpeech(), conversation=conversation)
+    outcome = await loop.say("Can you book me in for Thursday?")
+
+    assert "call you back" in outcome.reply_text
+    after = await ctx.session.scalar(
+        select(func.count()).select_from(CallbackRequest).where(CallbackRequest.status == "open")
+    )
+    assert after == before + 1, "the promise must reach the staff page"
+
+    request = await ctx.session.scalar(select(CallbackRequest).order_by(CallbackRequest.id.desc()))
+    assert request.phone == "03000000001"
+    assert "could not finish the call" in request.reason
+    assert "Thursday" in request.reason, "staff need to know what was being asked"
+
+
+async def test_no_callback_is_invented_for_an_unknown_caller(ctx, call) -> None:
+    """With no number there is nothing to call, so nothing is promised."""
+    from app.providers.base import ProviderError
+
+    conversation, build = call
+    before = await ctx.session.scalar(select(func.count()).select_from(CallbackRequest))
+
+    llm = FakeLanguageModel(
+        script=[], name="fake", model="fake-model", fail_with=ProviderError("502 upstream")
+    )
+    loop = ConversationLoop(ctx=ctx, llm=llm, tts=FakeTextToSpeech(), conversation=conversation)
+    outcome = await loop.say("Hello?")
+
+    assert await ctx.session.scalar(select(func.count()).select_from(CallbackRequest)) == before
+    assert ctx.business.phone in outcome.reply_text
