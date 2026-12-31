@@ -10,7 +10,10 @@ services:
       # in Python. Postgres stores timestamptz in UTC regardless.
       TZ: UTC
     ports:
-      - "5432:5432"
+      # Only so you can reach the database from the host (psql, the dev path).
+      # The app talks to it over the compose network and does not need this.
+      # Set VOICEDESK_DB_PORT in .env if 5432 is already taken.
+      - "${VOICEDESK_DB_PORT:-5432}:5432"
     volumes:
       - voicedesk-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -60,7 +63,8 @@ services:
       # Read from your shell or .env — never baked into the image.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
-      - "8000:8000"
+      # Set VOICEDESK_PORT in .env if 8000 is already taken.
+      - "${VOICEDESK_PORT:-8000}:8000"
     healthcheck:
       test:
         - CMD

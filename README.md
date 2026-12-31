@@ -63,6 +63,14 @@ the API on one origin:
 - front desk — <http://localhost:8000/staff>
 - API docs — <http://localhost:8000/docs>
 
+**If port 8000 or 5432 is already taken** — another project, a local
+PostgreSQL — set either in `.env` and the URLs move with it:
+
+```
+VOICEDESK_PORT=8080
+VOICEDESK_DB_PORT=5433
+```
+
 One origin is not just tidiness: the microphone permission is granted per
 origin, so a split setup asks for it again on a page the caller has already
 trusted, and puts a CORS preflight in front of every turn.
