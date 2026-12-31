@@ -663,6 +663,32 @@ async def test_health_still_answers(api) -> None:
     assert response.json()["status"] == "ok"
 
 
+async def test_health_actually_checks_the_database(api) -> None:
+    """It reports on the database, not just on itself."""
+    client, _, _ = api
+    assert (await client.get("/health")).json()["database"] == "ok"
+
+
+async def test_health_fails_when_the_database_is_unreachable(api, monkeypatch) -> None:
+    """503, not 200.
+
+    A health check that only proves the web server is listening reports
+    healthy while every real request fails with a 500 — so the container stays
+    in the load balancer after its database has gone away.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    async def refuse(*args, **kwargs):
+        raise OSError("Connection refused")
+
+    monkeypatch.setattr(AsyncSession, "execute", refuse)
+
+    client, _, _ = api
+    response = await client.get("/health")
+    assert response.status_code == 503
+    assert "database unreachable" in response.json()["detail"]
+
+
 def test_the_fixed_clock_matches_the_date_the_tests_assert_on() -> None:
     """Guards the constant above against a drifting conftest."""
     from tests.conftest import KARACHI, NOW

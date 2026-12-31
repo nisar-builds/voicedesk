@@ -59,6 +59,10 @@ That builds the React app, installs the Python dependencies, waits for
 PostgreSQL, runs the migrations, seeds the clinic, and serves both pages and
 the API on one origin:
 
+`GET /health` answers 200 only when the database answers too, so
+`docker compose ps` showing healthy means the stack can actually serve a
+request — not merely that uvicorn is listening.
+
 - caller page — <http://localhost:8000/>
 - front desk — <http://localhost:8000/staff>
 - API docs — <http://localhost:8000/docs>

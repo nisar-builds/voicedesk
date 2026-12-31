@@ -16,6 +16,8 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import staff, turns
@@ -39,6 +41,26 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
+class QuietHealthChecks(logging.Filter):
+    """Keep the container's own health probe out of the access log.
+
+    Compose probes /health every ten seconds. Left alone that is six lines a
+    minute of nothing, and `docker compose logs` becomes useless for the thing
+    people actually open it for: seeing whether their own request arrived.
+
+    Filtered rather than silenced — a failing probe still shows up, because
+    the container's health status changes and compose reports that.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # uvicorn logs access lines with args
+        # (client, method, path, http_version, status).
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3:
+            return args[2] != "/health"
+        return True
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """Build the providers once, and let go of the database on the way out.
@@ -49,6 +71,9 @@ async def lifespan(application: FastAPI):
     so the app still starts with no credentials configured.
     """
     settings = get_settings()
+    # Added here rather than at import: uvicorn configures its loggers as it
+    # starts, so a filter attached earlier would be thrown away.
+    logging.getLogger("uvicorn.access").addFilter(QuietHealthChecks())
     application.state.providers = build_providers(settings)
     log.info(
         "providers ready — stt=%s llm=%s (%s) tts=%s",
@@ -130,8 +155,20 @@ class SlotOut(BaseModel):
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health(session: SessionDep) -> dict[str, str]:
+    """Can this process actually do its job?
+
+    It asks the database, which a health check that only proves the web server
+    is listening does not. That weaker version reports healthy while every
+    real request fails with a 500 — so a container stays in the load balancer,
+    and `docker compose ps` says the stack is fine, after the database has
+    gone away.
+    """
+    try:
+        await session.execute(text("SELECT 1"))
+    except (SQLAlchemyError, OSError) as exc:
+        raise HTTPException(503, f"database unreachable: {exc.__class__.__name__}") from exc
+    return {"status": "ok", "database": "ok"}
 
 
 @app.get("/api/business", response_model=BusinessOut)
