@@ -47,6 +47,14 @@ cp .env.example .env    # then put your key in it
 docker compose up --build
 ```
 
+To look at both pages **without a key and without spending anything**, run it
+with the scripted provider instead — the assistant replies with a canned line,
+but the diary, the live feed and both pages are real:
+
+```bash
+VOICEDESK_LLM_PROVIDER=fake docker compose up --build
+```
+
 That builds the React app, installs the Python dependencies, waits for
 PostgreSQL, runs the migrations, seeds the clinic, and serves both pages and
 the API on one origin:

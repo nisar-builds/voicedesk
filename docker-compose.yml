@@ -50,11 +50,15 @@ services:
       VOICEDESK_DATABASE_URL: postgresql+asyncpg://voicedesk:voicedesk@db:5432/voicedesk
       # The default pipeline: the browser does speech, Claude does the thinking.
       VOICEDESK_STT_PROVIDER: browser
-      VOICEDESK_LLM_PROVIDER: claude
       VOICEDESK_TTS_PROVIDER: browser
+      # Override to "fake" to walk through both pages without a key and
+      # without spending anything — the assistant then replies with a canned
+      # line instead of thinking.
+      VOICEDESK_LLM_PROVIDER: ${VOICEDESK_LLM_PROVIDER:-claude}
       VOICEDESK_CLAUDE_MODEL: ${VOICEDESK_CLAUDE_MODEL:-claude-haiku-5-5}
+      VOICEDESK_CLAUDE_EFFORT: ${VOICEDESK_CLAUDE_EFFORT:-low}
       # Read from your shell or .env — never baked into the image.
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env or your shell}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "8000:8000"
     healthcheck:
